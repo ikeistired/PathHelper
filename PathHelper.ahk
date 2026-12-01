@@ -157,6 +157,7 @@ Paused := false        ; F6: on, but not doing anything (session kept)
 PauseWhy := ""         ; why it's paused / why the fight was handed over (shown in the window)
 HandWhy := ""
 MainGui := 0, StripGui := 0, GC := 0   ; the window, the compact strip, and their controls
+LastAttack := 0        ; the last enemy attack seen: {sig (title shape), name, ms (its timing nudge)}
 LastCount := Map()     ; de-duplicates counts when the same screen is seen twice
 
 DiscordQueue := []     ; action lines waiting for the next batch
@@ -1108,6 +1109,115 @@ LineKind(c) {
 Lum(c) => (c >> 16 & 255) + (c >> 8 & 255) + (c & 255)
 PixelAt(x, y) => Integer(PixelGetColor(x, y))
 
+; The attack's name (top right of the panel, big white letters) as a shape: "total width/last word
+; width/ink columns" in px, e.g. "250/89/194" for MOONLESS SLASH. Text can't be read, but the shape
+; tells attacks apart well enough to give some their own timing. "" = no title seen.
+; Read from a dodge capture whose row 0 is the panel's top line and column 0 is screen x cx0.
+; Quick (~2 ms): every 3rd row (the title's letters are drawn in 3 px blocks), and only from the
+; right end leftwards until the title's start
+TitleSigCap(bits, stride, cx0, cw) {
+    x1 := 900 - cx0, W := Min(cw - 1, 1495 - cx0) - x1 + 1
+    inkAt(x) {                                          ; x = 1 … W
+        o := (x1 + x - 1) * 4
+        tsy := 22
+        while tsy < 52 {
+            c := NumGet(bits, tsy * stride + o, "UInt")
+            if (c >> 16 & 255) > 175 && (c >> 8 & 255) > 175 && (c & 255) > 175
+                return true
+            tsy += 3
+        }
+        return false
+    }
+    return TitleShape(inkAt, W)
+}
+TitleShape(ink, W) {
+    right := 0
+    x := W
+    while x >= 1 && !right {
+        if ink(x)
+            right := x
+        x--
+    }
+    if !right
+        return ""
+    left := right, lastWord := 0, gap := 0, cols := 0
+    x := right
+    while x >= 1 {
+        if ink(x) {
+            if gap >= 12 && !lastWord                   ; first space from the right: end of the last word
+                lastWord := right - (x + gap) + 1
+            left := x, gap := 0, cols++
+        } else if ++gap > 40                            ; past the start of the title
+            break
+        x--
+    }
+    return (right - left + 1) "/" (lastWord ? lastWord : right - left + 1) "/" cols
+}
+
+; --- per-attack timing: some attacks need their own nudge (ms; + = press later, - = earlier).
+; Built in from recorded clips; more can be saved in the window (Dodge tab), stored in
+; PathHelper.ini [AttackTiming] as  shape = ms|name
+AttackTable() {
+    static tbl := 0
+    if !tbl {
+        tbl := Map()
+        ; Moonless Slash: two long swords, the tip counts and it's hidden behind the zone at the end
+        ; Cage Swing: the fist slows its speed-up near the end, so it was pressed early (BLOCK)
+        for sig, v in Map("250/89/194", [-40, "Moonless Slash"], "178/89/142", [35, "Cage Swing"])
+            tbl[sig] := {ms: v[1], name: v[2], builtIn: true}
+        try for line in StrSplit(IniRead(INI_FILE, "AttackTiming"), "`n", "`r") {
+            if !(p := InStr(line, "="))
+                continue
+            sig := Trim(SubStr(line, 1, p - 1)), v := StrSplit(SubStr(line, p + 1), "|")
+            if IsNumber(Trim(v[1]))
+                tbl[sig] := {ms: Integer(Number(Trim(v[1]))), name: v.Length > 1 ? Trim(v[2]) : ""
+                    , builtIn: tbl.Has(sig) && tbl[sig].builtIn}
+        }
+    }
+    return tbl
+}
+AttackAdjust(sig, &name := "") {
+    name := ""
+    if sig = ""
+        return 0
+    for k, e in AttackTable()
+        if SigMatch(sig, k) {
+            name := e.name
+            return e.ms
+        }
+    return 0
+}
+SaveAttack(sig, ms, name) {
+    for k, e in AttackTable()                           ; already listed under a near-identical shape
+        if SigMatch(sig, k) {
+            sig := k
+            break
+        }
+    t := AttackTable()
+    t[sig] := {ms: ms, name: name, builtIn: t.Has(sig) && t[sig].builtIn}
+    try IniWrite(ms "|" name, INI_FILE, "AttackTiming", sig)
+}
+RemoveAttack(sig) {
+    t := AttackTable()
+    if !t.Has(sig)
+        return
+    if t[sig].builtIn {                                 ; built in: keep it listed, at 0 ms
+        t[sig].ms := 0
+        try IniWrite("0|" t[sig].name, INI_FILE, "AttackTiming", sig)
+    } else {
+        t.Delete(sig)
+        try IniDelete(INI_FILE, "AttackTiming", sig)
+    }
+}
+
+; Does title shape `sig` ("w/last/ink") match `want`? (width and last word ±1 px, ink ±8%)
+SigMatch(sig, want) {
+    a := StrSplit(sig, "/"), b := StrSplit(want, "/")
+    if a.Length < 3 || b.Length < 3
+        return false
+    return Abs(a[1] - b[1]) <= 1 && Abs(a[2] - b[2]) <= 1 && Abs(a[3] - b[3]) <= Max(4, b[3] * 0.08)
+}
+
 ; y of the panel's top line (one quick read of the column at x=430), 0 = gone
 TopLineY(kind) {
     run := 0
@@ -1137,7 +1247,9 @@ DodgeRun(ty, kind) {
     ty := DodgeSettle(ty, kind)
     if !ty
         return 0
-    return kind = "barrage" ? RunBarrage(ty) : RunIncoming(ty)
+    n := kind = "barrage" ? RunBarrage(ty) : RunIncoming(ty)
+    try GuiLastAttack()                                 ; window updated after the dodge, never during
+    return n
 }
 
 ; --- screen capture into a buffer (one BitBlt per frame) ---
@@ -1187,8 +1299,13 @@ RunIncoming(ty) {
     bg := Buffer(stride * NR)
     DllCall("ntdll\RtlMoveMemory", "ptr", bg, "ptr", trk, "uptr", stride * NR)
     zones := FindDodgeZones(bg, W, NR, &sL, &sR)
+    global LastAttack
+    sig := TitleSigCap(cap.bits, stride, X0, W)         ; which attack (by its title's shape)
+    adj := AttackAdjust(sig, &aname)
+    LastAttack := {sig: sig, name: aname, ms: adj}
+    atkTxt := sig = "" ? "" : ", attack " (aname != "" ? aname " " : "") "[" sig "]" (adj ? " " (adj > 0 ? "+" : "") adj " ms" : "")
     if !zones.Length && (orb := OrbitSetup(bg, stride, W, NR))   ; no straight track: a ring (Hollow Siphon…)?
-        return RunOrbit(cap, trk, bg, stride, W, NR, orb, X0)
+        return RunOrbit(cap, trk, bg, stride, W, NR, orb, X0, adj, atkTxt)
     watch := []
     for z in zones {
         sides := sR ? [(sL + sR) / 2 > z.c ? -1 : 1] : [-1, 1]   ; -1 = attack comes from the left
@@ -1203,7 +1320,7 @@ RunIncoming(ty) {
     notes := []
     start := NowMs()
     if !zones.Length {
-        Log("  dodge: couldn't find the DODGE zone on this INCOMING panel")
+        Log("  dodge: couldn't find the DODGE zone on this INCOMING panel" (atkTxt != "" ? " (" SubStr(atkTxt, 3) ")" : ""))
         Screenshot("dodge-unknown")
     }
     while zones.Length && NowMs() - start < 10000 {
@@ -1315,6 +1432,8 @@ RunIncoming(ty) {
             bothSides := true
         if best && bothSides
             bestEta -= DODGE_BOTH_SIDES_MS
+        if best
+            bestEta += adj                              ; this attack's own nudge (if it has one)
         if best && bestEta <= frameMs * 0.75 {
             due := now + Max(bestEta, 0)
             while NowMs() < due
@@ -1337,7 +1456,7 @@ RunIncoming(ty) {
     DllCall("winmm\timeEndPeriod", "uint", 1)
     CapClose(cap)
     if zones.Length
-        Log("  dodge: pressed Space " presses "x (zones " zoneTxt (sR ? ", shield " (sL + X0) "-" (sR + X0) : ", no shield") ")")
+        Log("  dodge: pressed Space " presses "x (zones " zoneTxt (sR ? ", shield " (sL + X0) "-" (sR + X0) : ", no shield") atkTxt ")")
     for n in notes
         Log("    " n)
     return presses
@@ -1387,7 +1506,9 @@ OrbitSetup(bg, stride, W, NR) {
             c := px(x, y)
             r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
             hi := Max(r, g, b), lo := Min(r, g, b)
-            if hi > 110 && hi - lo > 60 && !(b > 200 && g > 110 && r < 110) {   ; colored, not the arcs' blue ends
+            ; colored (not the arcs' blue ends), or the dim slate-blue dots of some rings (Sad Twinkle)
+            if hi > 110 && hi - lo > 60 && !(b > 200 && g > 110 && r < 110)
+                || b > 90 && b < 160 && b > r + 35 && b > g + 25 {
                 d := Sqrt((x - cx) ** 2 + (y - cy) ** 2)
                 if d > minD && d < 220
                     dists.Push(d), angs.Push(OrbitAngle(x - cx, y - cy))
@@ -1473,7 +1594,7 @@ Median(arr) {
     return Number(parts[(parts.Length + 1) // 2])
 }
 
-RunOrbit(cap, trk, bg, stride, W, NR, orb, X0) {
+RunOrbit(cap, trk, bg, stride, W, NR, orb, X0, adj := 0, atkTxt := "") {
     pv := Buffer(stride * NR)
     DllCall("ntdll\RtlMoveMemory", "ptr", pv, "ptr", bg, "uptr", stride * NR)
     zoneTxt := ""
@@ -1583,7 +1704,7 @@ RunOrbit(cap, trk, bg, stride, W, NR, orb, X0) {
         }
         if !best
             continue
-        eta := bestD / Abs(omega) - DODGE_LEAD_MS
+        eta := bestD / Abs(omega) - DODGE_LEAD_MS + adj
         if eta <= frameMs * 0.75 {
             due := now + Max(eta, 0)
             while NowMs() < due
@@ -1602,7 +1723,7 @@ RunOrbit(cap, trk, bg, stride, W, NR, orb, X0) {
         Send("{Space up}")
     DllCall("winmm\timeEndPeriod", "uint", 1)
     CapClose(cap)
-    Log("  dodge (ring): pressed Space " presses "x (arcs " zoneTxt ", ring r=" Round(orb.r) " around " Round(orb.cx + X0) "," Round(orb.cy) ")")
+    Log("  dodge (ring): pressed Space " presses "x (arcs " zoneTxt ", ring r=" Round(orb.r) " around " Round(orb.cx + X0) "," Round(orb.cy) atkTxt ")")
     for n2 in notes
         Log("    " n2)
     return presses
@@ -3103,10 +3224,23 @@ BuildGui() {
     GuiNum("ATTACK_LEAD_MS", "Press early (ms)", 26, 226, 300)
     GuiNum("ATTACK_TARGET_X", "Aim at x (0 = middle of the light part)", 26, 256, 300)
     GuiNum("ATTACK_HITS", "Presses if the squares can't be counted", 26, 286, 300)
-    MainGui.Add("Text", "x20 y336 w520 h80 c777777"
-        , "Getting BLOCK, LATE or hit: raise Press early. Pressing too soon: lower it.`n"
-        . "Each press is written in the log (Log tab) with how far the attack was from the zone, its speed"
-        . " and its width, which is what to look at when tuning.")
+    MainGui.Add("Text", "x20 y330 w520 h46 c777777"
+        , "All attacks LATE or hit: raise Press early. All too soon: lower it. Each press is in the log"
+        . " (Log tab) with the attack's distance, speed and width.")
+    MainGui.Add("GroupBox", "x16 y380 w528 h228", "One attack's timing (the others stay as they are)")
+    GC["lastAtk"] := MainGui.Add("Text", "x26 y400 w510 h20", "Last attack: none seen yet")
+    MainGui.Add("Text", "x26 y427", "Name")
+    GC["atkName"] := MainGui.Add("Edit", "x66 y423 w150 r1")
+    MainGui.Add("Text", "x226 y427", "ms")
+    GC["atkMs"] := MainGui.Add("Edit", "x248 y423 w52 r1", "0")
+    b := MainGui.Add("Button", "x308 y422 w150 h26", "Save for last attack")
+    b.OnEvent("Click", GuiSaveAttack)
+    MainGui.Add("Text", "x466 y427 w74 c777777", "+ = later")
+    GC["atkList"] := MainGui.Add("ListView", "x26 y456 w510 h112 -Multi NoSortHdr", ["Attack", "Title shape", "ms"])
+    b := MainGui.Add("Button", "x26 y574 w130 h26", "Remove selected")
+    b.OnEvent("Click", GuiRemoveAttack)
+    MainGui.Add("Text", "x166 y580 w370 c777777", "BLOCK = pressed too early (use +), LATE = too late (use -)")
+    GuiFillAttacks()
 
     ; ---------- Paths ----------
     tabs.UseTab(4)
@@ -3222,6 +3356,44 @@ GuiChoice(name, items, pos) {
             c.Choose(i)
     c.OnEvent("Change", GuiChanged.Bind(name))
     GC["set_" name] := c
+}
+
+; --- per-attack timing (Dodge tab) ---
+GuiFillAttacks() {
+    lv := GC["atkList"]
+    lv.Delete()
+    for sig, e in AttackTable()
+        lv.Add(, e.name != "" ? e.name : "(no name)", sig, (e.ms > 0 ? "+" : "") e.ms)
+    lv.ModifyCol(1, 220), lv.ModifyCol(2, 160), lv.ModifyCol(3, 80)
+}
+GuiLastAttack() {
+    if !IsObject(GC) || !IsObject(LastAttack)
+        return
+    a := LastAttack
+    GC["lastAtk"].Value := "Last attack: " (a.sig = "" ? "title not readable" : (a.name != "" ? a.name : "not named yet")
+        . "  [" a.sig "]  " (a.ms ? (a.ms > 0 ? "+" : "") a.ms " ms" : "normal timing"))
+    if a.sig != "" {
+        GC["atkName"].Value := a.name
+        GC["atkMs"].Value := a.ms
+    }
+}
+GuiSaveAttack(*) {
+    if !IsObject(LastAttack) || LastAttack.sig = ""
+        return Status("No attack seen yet — wait for one (its title has to be readable), then save", 3500)
+    ms := Trim(GC["atkMs"].Value)
+    if !IsNumber(ms)
+        return Status("ms has to be a number, e.g. 20 or -30", 3000)
+    SaveAttack(LastAttack.sig, Integer(Number(ms)), Trim(GC["atkName"].Value))
+    LastAttack.ms := Integer(Number(ms)), LastAttack.name := Trim(GC["atkName"].Value)
+    GuiFillAttacks(), GuiLastAttack()
+    Log("attack timing saved: " (LastAttack.name != "" ? LastAttack.name " " : "") "[" LastAttack.sig "] " LastAttack.ms " ms")
+}
+GuiRemoveAttack(*) {
+    lv := GC["atkList"]
+    if !(row := lv.GetNext())
+        return
+    RemoveAttack(lv.GetText(row, 2))
+    GuiFillAttacks()
 }
 
 ; puts a setting's current value back into its control (after it was changed in code)
