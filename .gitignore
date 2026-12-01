@@ -1,0 +1,7 @@
+# Whitelist: only these files are ever tracked. Everything else in this folder
+# (Discord webhook links, PathHelper.ini, logs, screenshots, other scripts) stays private.
+*
+!.gitignore
+!PathHelper.ahk
+!README.md
+!LICENSE
