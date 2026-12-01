@@ -82,6 +82,7 @@ DODGE_LEAD_MS  := 35      ; press this many ms early (input lag). Late (BLOCK / 
 DODGE_OFFSET   := 0       ; aim this many px further (+) / shorter (-) than the white zone's center
 DODGE_BOTH_SIDES_MS := 35 ; attacks closing in from both sides at once (shrinking frames like Blight
                           ; Tendrils, spiked walls): press this much earlier still
+PARK_MOUSE     := true    ; keep the mouse off the enemy attack panel during fights (the cursor can hide the dodge zone)
 TARGET_MOST_HP := true   ; when a target has to be chosen (ATTACK / skills), pick the foe with the most HP
 TARGET_KEYS    := "Down,Up"  ; keys that move the red target arrow down / up the FOES list
 MAX_AUTO_TURNS := 40    ; safety limit: a fight still going after this many turns is handed to you
@@ -300,7 +301,7 @@ Check() {
             ClickAt(960, cy + 20)
             Park()
             WaitGone(() => FindPopupContinue(&y2), 2000) ; don't click twice (2nd click would hit a path card)
-            MouseMove(mx, my, 0)
+            MouseBack(mx, my)
         } else if OPEN_CHEST && IsChest() {
             NewFight()
             if Count("Bosses")
@@ -324,7 +325,7 @@ Check() {
             ClickAt(1100, 550)
             Park()
             WaitGone(IsLandCleared, 2000)
-            MouseMove(mx, my, 0)
+            MouseBack(mx, my)
         } else if IsPathChoice() && !IsLandCleared() {
             NewFight()
             MouseGetPos(&mx, &my)
@@ -333,11 +334,11 @@ Check() {
                 if AUTO_EVENTS && WaitForEvent(3000)    ; jump straight on the event screen once it settles
                     HandleEvent()
             }
-            MouseMove(mx, my, 0)                        ; give you your mouse back
+            MouseBack(mx, my)                           ; give you your mouse back
         } else if AUTO_EVENTS && (A_TickCount - PickedAt) < 15000 && !InBattle() && FindEventButton(&bx, &by) {
             MouseGetPos(&mx, &my)
             HandleEvent()
-            MouseMove(mx, my, 0)
+            MouseBack(mx, my)
         } else
             acted := InBattle() || HumanTurn            ; fights / animations / your turn aren't stalls
     }
@@ -376,7 +377,7 @@ Recover() {
         Status("Stalled — rescanning (Space)… try " Recoveries, 2000)
         Tap("Space")                                    ; skips most animations and reward screens
     }
-    MouseMove(mx, my, 0)
+    MouseBack(mx, my)
     if Recoveries = 5 {                                 ; still lost: ask for help once, keep trying
         Log("STUCK — 5 recoveries without progress")
         Screenshot("stuck")
@@ -399,7 +400,12 @@ DoTurn() {
         return                                          ; your fight now; wait for it to end
     if !MenuSteady(Turns = 0 ? BATTLE_START_DELAY : NEXT_TURN_DELAY) || !On || !WinActive(WINDOW)
         return                                          ; menu went away (still animating): check again later
-    useNum := LOW_HP > 0 && MY_MAX_HP > 0
+    if PARK_MOUSE {                                     ; cursor over where the enemy's attack panel shows: move it
+        MouseGetPos(&pmx, &pmy)
+        if OverPanel(pmx, pmy)
+            Park()
+    }
+    useNum :=LOW_HP > 0 && MY_MAX_HP > 0
     if useNum || LOW_HP_PCT > 0 {
         hp := MyHp(&how, &pct)
         if hp >= 0
@@ -1337,53 +1343,68 @@ RunIncoming(ty) {
     return presses
 }
 
-; --- ring attacks (Hollow Siphon): a dotted ring around the shield, a white arc with blue ends on
-; it (the DODGE zone), and a small purple square going round the ring, turning the dots gold
-; behind it. Space has to land while the square is on the white arc. Positions are angles
+; --- ring attacks (Hollow Siphon, Root of Ruin, Corona Glare…): a dotted ring around the shield
+; (purple, gold, red… dots), a white arc with blue ends on it (the DODGE zone), and a small square
+; going round the ring, turning the dots behind it another color. Space has to land while the square is on the white arc. Positions are angles
 ; around the shield: the square is found from what changed since the last frame (minus the gold
 ; trail), its turning speed is measured, and Space goes down as it reaches each arc's middle.
 
 ; Is this a ring panel? Returns {cx, cy, r, zones: [{a1, a2, ac}]} (angles in degrees) or 0
 OrbitSetup(bg, stride, W, NR) {
     px(x, y) => NumGet(bg, y * stride + x * 4, "UInt")
-    ; the shield (gold rim) = the ring's center
-    gx1 := 9999, gx2 := 0, gy1 := 9999, gy2 := 0, gn := 0
+    ; the shield (gold rim) = the ring's center. Gold ring dots look the same, so the shield is the
+    ; bunch of gold around the middle (median) of all of it
+    gxs := [], gys := []
     y := 0
     while y < NR {
         x := W // 2 - 260
         while x < W // 2 + 260 {
             c := px(x, y)
             if (c >> 16 & 255) > 200 && (c >> 8 & 255) > 140 && (c >> 8 & 255) < 225 && (c & 255) < 110
-                gn++, gx1 := Min(gx1, x), gx2 := Max(gx2, x), gy1 := Min(gy1, y), gy2 := Max(gy2, y)
+                gxs.Push(x), gys.Push(y)
             x += 2
         }
         y += 2
     }
-    if gn < 30 || gx2 - gx1 > 160 || gy2 - gy1 > 160
+    if gxs.Length < 30
+        return 0
+    mx := Median(gxs), my := Median(gys)
+    gx1 := 9999, gx2 := 0, gy1 := 9999, gy2 := 0, gn := 0
+    for i, gx in gxs
+        if Abs(gx - mx) < 70 && Abs(gys[i] - my) < 70
+            gn++, gx1 := Min(gx1, gx), gx2 := Max(gx2, gx), gy1 := Min(gy1, gys[i]), gy2 := Max(gy2, gys[i])
+    if gn < 30 || gx2 - gx1 > 140 || gy2 - gy1 > 140
         return 0
     cx := (gx1 + gx2) / 2, cy := (gy1 + gy2) / 2
-    ; the ring: purple dots all at about the same distance, all the way round
-    dists := [], sectors := Map()
+    ; the ring: small colored dots (purple, gold, red… depends on the attack, and the ones behind the
+    ; square change color) all at about the same distance, all the way round, outside the shield
+    minD := Sqrt(((gx2 - gx1) / 2) ** 2 + ((gy2 - gy1) / 2) ** 2) + 8
+    dists := [], angs := []
     y := 0
     while y < NR {
         x := Max(0, Round(cx) - 230)
         while x < Min(W, Round(cx) + 230) {
             c := px(x, y)
             r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
-            if b > 150 && r > 70 && r < 160 && g < 110 {
+            hi := Max(r, g, b), lo := Min(r, g, b)
+            if hi > 110 && hi - lo > 60 && !(b > 200 && g > 110 && r < 110) {   ; colored, not the arcs' blue ends
                 d := Sqrt((x - cx) ** 2 + (y - cy) ** 2)
-                if d > 40 && d < 220 {
-                    dists.Push(d)
-                    sectors[Floor(OrbitAngle(x - cx, y - cy) / 30)] := 1
-                }
+                if d > minD && d < 220
+                    dists.Push(d), angs.Push(OrbitAngle(x - cx, y - cy))
             }
             x += 2
         }
         y += 2
     }
-    if dists.Length < 40 || sectors.Count < 7
+    if dists.Length < 40
         return 0
     rad := Median(dists)
+    near := 0, sectors := Map()                         ; most of it on one circle, all the way round
+    for i, d in dists
+        if Abs(d - rad) <= 18
+            near++, sectors[Floor(angs[i] / 30)] := 1
+    if near < 30 || near < dists.Length * 0.6 || sectors.Count < 7
+        return 0
     ; DODGE arcs: white on the ring with blue ends, in 5° steps
     white := Map(), blue := Map()
     y := 0
@@ -1497,7 +1518,7 @@ RunOrbit(cap, trk, bg, stride, W, NR, orb, X0) {
             frameMs := frameMs * 0.8 + Min(now - lastFrameT, 80) * 0.2
         lastFrameT := now
         ; what moved on the ring since the last frame (not the dots turning gold behind it)
-        sx := 0, sy := 0, n := 0
+        sx := 0, sy := 0, n := 0, mvX := [], mvY := []
         i := 1, cnt := ringPx.Length
         while i < cnt {
             o := ringPx[i]
@@ -1505,12 +1526,22 @@ RunOrbit(cap, trk, bg, stride, W, NR, orb, X0) {
             if c != p {
                 diff := Abs((c >> 16 & 255) - (p >> 16 & 255)) + Abs((c >> 8 & 255) - (p >> 8 & 255)) + Abs((c & 255) - (p & 255))
                 if diff > 90 && !((c >> 16 & 255) > 200 && (c >> 8 & 255) > 140 && (c & 255) < 120)
-                    sx += ringPx[i + 1], sy += ringPx[i + 2], n++
+                    sx += ringPx[i + 1], sy += ringPx[i + 2], n++, mvX.Push(ringPx[i + 1]), mvY.Push(ringPx[i + 2])
             }
             i += 3
         }
         DllCall("ntdll\RtlMoveMemory", "ptr", pv, "ptr", trk, "uptr", stride * NR)
         if n >= 4 {
+            ; the square is the big bunch of change; single dots changing color elsewhere on the ring
+            ; (trails that aren't gold) are dropped: keep what's near the middle of it all
+            mx := sx / n, my := sy / n, sx := 0, sy := 0, k := 0
+            for j, vx in mvX
+                if Abs(vx - mx) < 45 && Abs(mvY[j] - my) < 45
+                    sx += vx, sy += mvY[j], k++
+            if k >= 4 && k < n
+                n := k
+            else
+                sx := mx * n, sy := my * n
             a := OrbitAngle(sx / n - orb.cx, sy / n - orb.cy)
             if ang >= 0 {                                   ; unwrap: shortest way from the last angle
                 da := Mod(a - Mod(ang, 360) + 540, 360) - 180
@@ -2783,6 +2814,17 @@ ClickAt(x, y) {
 
 Park() => MouseMove(1700, 330, 0)
 
+; Puts your mouse back where it was, unless that's over the enemy attack panel (top middle of the
+; screen): the game draws the cursor there, which can hide the DODGE zone or the ring from the
+; dodge reader, so it stays parked off to the side (PARK_MOUSE)
+MouseBack(mx, my) {
+    if PARK_MOUSE && OverPanel(mx, my)
+        Park()
+    else
+        MouseMove(mx, my, 0)
+}
+OverPanel(mx, my) => mx >= 390 && mx <= 1530 && my >= 50 && my <= 520
+
 ; Holds the key briefly; Roblox misses instant presses
 Tap(key) {
     Send("{" key " down}")
@@ -2829,7 +2871,7 @@ SettingDefs() {
         defs := Map()
         for name in ["PICK_BOSS", "AUTO_EVENTS", "OPEN_CHEST", "SKIP_VICTORY", "STOP_WHEN_BAG_FULL", "AUTO_REPLAY"
             , "AUTO_BATTLE", "ATTACK_FALLBACK", "AUTO_DODGE", "TARGET_MOST_HP", "SCREENSHOTS", "NOTIFICATIONS"
-            , "DISCORD", "DISCORD_ACTIONS", "GUI_ONTOP", "SPEAR_COMBO", "SETUP_DONE"]
+            , "DISCORD", "DISCORD_ACTIONS", "GUI_ONTOP", "SPEAR_COMBO", "SETUP_DONE", "PARK_MOUSE"]
             defs[name] := "b"
         for name in ["LOW_HP_PCT", "LOW_HP", "MY_MAX_HP", "ATTACK_TARGET_X", "ATTACK_LEAD_MS", "ATTACK_HITS", "DODGE_LEAD_MS"
             , "DODGE_OFFSET", "DODGE_BOTH_SIDES_MS", "MAX_AUTO_TURNS", "FALLBACK_WAIT_MS", "KEY_DELAY"
@@ -3051,7 +3093,8 @@ BuildGui() {
 
     ; ---------- Dodge ----------
     tabs.UseTab(3)
-    GuiCheck("AUTO_DODGE", "Dodge enemy attacks (INCOMING!, HEAVY ATTACK!, BARRAGE!, ring attacks)", "x20 y44")
+    GuiCheck("AUTO_DODGE", "Dodge enemy attacks", "x20 y44")
+    GuiCheck("PARK_MOUSE", "Keep the mouse off the attack panel in fights", "x200 y44")
     MainGui.Add("GroupBox", "x16 y72 w528 h120", "Enemy attacks")
     GuiNum("DODGE_LEAD_MS", "Press early (ms)", 26, 96, 300)
     GuiNum("DODGE_OFFSET", "Aim past the zone center (px, - = short)", 26, 126, 300)
