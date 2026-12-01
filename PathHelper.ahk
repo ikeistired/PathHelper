@@ -1306,6 +1306,12 @@ RunIncoming(ty) {
     atkTxt := sig = "" ? "" : ", attack " (aname != "" ? aname " " : "") "[" sig "]" (adj ? " " (adj > 0 ? "+" : "") adj " ms" : "")
     if !zones.Length && (orb := OrbitSetup(bg, stride, W, NR))   ; no straight track: a ring (Hollow Siphon…)?
         return RunOrbit(cap, trk, bg, stride, W, NR, orb, X0, adj, atkTxt)
+    ; or a track bar with a cursor sliding along it (Stonefall, Wheel Roll, Echoes, Grate Shower…)
+    if !zones.Length && BarrageZones(cap.bits + 200 * stride, W).Length {
+        DllCall("winmm\timeEndPeriod", "uint", 1)
+        CapClose(cap)
+        return RunCursorBar(ty, "track", adj, atkTxt)
+    }
     watch := []
     for z in zones {
         sides := sR ? [(sL + sR) / 2 > z.c ? -1 : 1] : [-1, 1]   ; -1 = attack comes from the left
@@ -1875,10 +1881,16 @@ ColumnGroups(cols, test) {
     return groups
 }
 
-; --- BARRAGE! ---
-; One row through the bar: zones = light-blue/white boxes, cursor = the orange bar.
-RunBarrage(ty) {
-    static X0 := 400, W := 1030, BAR_Y := 266               ; capture = top line … bar; bar row = top+266
+; --- BARRAGE! and the track bar (Stonefall, Wheel Roll, Echoes, Grate Shower…) ---
+; One row through the bar: zones = light-blue/white boxes, cursor = a bar sliding along it (orange
+; on BARRAGE! panels, red with a white marker on INCOMING! / HEAVY ATTACK! track bars; it can come
+; from either side, at any speed). Space as the cursor reaches each zone's white middle.
+RunBarrage(ty) => RunCursorBar(ty, "barrage")
+RunCursorBar(ty, mode, adj := 0, atkTxt := "") {
+    track := mode = "track"
+    X0 := track ? 440 : 400, W := track ? 1040 : 1030
+    BAR_Y := track ? 200 : 266                          ; bar row = top line + BAR_Y
+    panelLine := track ? "incoming" : "barrage"
     cap := CapOpen(X0, ty, W, BAR_Y + 5)
     row := cap.bits + BAR_Y * cap.stride
     DllCall("winmm\timeBeginPeriod", "uint", 1)
@@ -1898,7 +1910,7 @@ RunBarrage(ty) {
     notes := []
     start := NowMs()
     if !zones.Length {
-        Log("  dodge: couldn't find the zones on this BARRAGE panel")
+        Log("  dodge: couldn't find the zones on this " (track ? "track bar" : "BARRAGE panel"))
         Screenshot("dodge-unknown")
     }
     while zones.Length && NowMs() - start < 15000 {
@@ -1908,8 +1920,8 @@ RunBarrage(ty) {
             Send("{Space up}")
             releaseAt := 0
         }
-        if LineKind(NumGet(cap.bits, 3 * cap.stride + 30 * 4, "UInt")) = "barrage"     ; orange top line still there?
-            || LineKind(NumGet(cap.bits, 3 * cap.stride + (W - 30) * 4, "UInt")) = "barrage"
+        if LineKind(NumGet(cap.bits, 3 * cap.stride + 30 * 4, "UInt")) = panelLine     ; panel's top line still there?
+            || LineKind(NumGet(cap.bits, 3 * cap.stride + (W - 30) * 4, "UInt")) = panelLine
             closedSince := 0
         else if !closedSince
             closedSince := now
@@ -1922,12 +1934,12 @@ RunBarrage(ty) {
         if lastFrameT
             frameMs := frameMs * 0.8 + Min(now - lastFrameT, 80) * 0.2
         lastFrameT := now
-        ; the cursor: orange run 4-30 px wide
+        ; the cursor: an orange (barrage) or red (track bar) run 4-30 px wide
         pos := 0, run := 0
         loop W {
             c := NumGet(row, (A_Index - 1) * 4, "UInt")
             r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
-            if r > 190 && g >= 90 && g < 170 && b < 110
+            if track ? r > 170 && g < 110 && b < 110 : r > 190 && g >= 90 && g < 170 && b < 110
                 run++
             else {
                 if run >= 4 && run <= 30 {
@@ -1941,8 +1953,12 @@ RunBarrage(ty) {
             Sleep(-1)
             continue
         }
-        if lastPos && Abs(pos - lastPos) > 300               ; restarted
+        if lastPos && Abs(pos - lastPos) > 300 {             ; restarted
             moving := false
+            if track                                    ; a new pass along the track bar: zones count again
+                for z in zones
+                    z.done := false
+        }
         else if lastPos && !moving && Abs(pos - lastPos) > 2
             moving := true, aPos := lastPos, aT := lastT
         if moving && now - aT > 50
@@ -1956,7 +1972,7 @@ RunBarrage(ty) {
                 nxt := z
         if !nxt
             continue
-        eta := (nxt.c - pos + (v > 0 ? DODGE_OFFSET : -DODGE_OFFSET)) / v - DODGE_LEAD_MS
+        eta := (nxt.c - pos + (v > 0 ? DODGE_OFFSET : -DODGE_OFFSET)) / v - DODGE_LEAD_MS + adj
         if eta <= frameMs * 0.75 {
             due := now + Max(eta, 0)
             while NowMs() < due
@@ -1975,7 +1991,7 @@ RunBarrage(ty) {
     DllCall("winmm\timeEndPeriod", "uint", 1)
     CapClose(cap)
     if zones.Length
-        Log("  barrage: pressed Space " presses "x for " zones.Length " zone(s) at x=" zoneTxt)
+        Log("  " (track ? "dodge (track bar)" : "barrage") ": pressed Space " presses "x for " zones.Length " zone(s) at x=" zoneTxt atkTxt)
     for n in notes
         Log("    " n)
     return presses
@@ -1989,7 +2005,7 @@ BarrageZones(row, W) {
         x := A_Index - 1
         c := x < W ? NumGet(row, x * 4, "UInt") : 0
         r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
-        if x < W && b > 200 && g > 180 && r > 140 {
+        if x < W && b > 200 && g > 170 && r > 110 {
             if l < 0
                 l := x
             if r > 225 && g > 225 && b > 225 {
@@ -1998,7 +2014,7 @@ BarrageZones(row, W) {
                 wr := x
             }
         } else if l >= 0 {
-            if x - l >= 30 && x - l <= 200
+            if x - l >= 30 && x - l <= 320
                 zones.Push({l: l, r: x - 1, c: wl >= 0 ? (wl + wr) / 2 : (l + x - 1) / 2, done: false})
             l := -1, wl := -1, wr := -1
         }
