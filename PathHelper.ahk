@@ -1403,6 +1403,16 @@ RunIncoming(ty) {
                     } else if wt.moving {
                         ; speed over the last ~150 ms, plus a fit of the whole run that allows for
                         ; speeding up (waves and frames start slow and get faster)
+                        ; it stood still a while and only now really got going (spiked walls stall
+                        ; before closing in): that's not speeding up, so start measuring from here
+                        hp := wt.hist[wt.hist.Length]
+                        if wt.hist.Length >= 2 {
+                            pp := wt.hist[wt.hist.Length - 1]
+                            stallV := Abs(pp[2] - hp[2]) / Max(hp[1] - pp[1], 1)
+                            curV := Abs(dist - hp[2]) / Max(now - hp[1], 1)
+                            if hp[1] - pp[1] > 60 && stallV < 0.5 * curV
+                                wt.hist := [hp]
+                        }
                         wt.hist.Push([now, dist])
                         if wt.hist.Length > 40
                             wt.hist.RemoveAt(1)
