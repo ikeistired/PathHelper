@@ -74,6 +74,7 @@ When skills run out of energy, it goes main skill → backup skill → ATTACK (i
 - **Paths**:
   - How paths are picked (*best* = most reward stars, then the least danger)
   - Boss, events, chest, victory skip and replay
+  - Go for MINI-BOSS / champion paths: takes an *ELITE BATTLE* path whenever one is offered, otherwise picks as usual
   - Pause when the gear bag is full
 - **Alerts**: Windows notifications, screenshots, and Discord (optional).
 - **Keys**: hotkeys, the first-start question again, and resetting all settings.

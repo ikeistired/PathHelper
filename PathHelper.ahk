@@ -43,6 +43,8 @@ Persistent
 PATH_PICK    := "best"    ; "best" = most REWARD stars (same reward: fewest DANGER stars),
                           ; "safest" = fewest DANGER stars, "top" = always the first (non-boss) path
 PICK_BOSS    := true      ; when the boss is the only path left: true = click it, false = leave it to you
+ELITE_FIRST  := false     ; true = take a MINI-BOSS / champion path (an "ELITE BATTLE") whenever one is offered;
+                          ; none offered: pick by PATH_PICK as usual
 AUTO_EVENTS  := true      ; true = also click the event option + TO BATTLE!; false = only pick the path
 EVENT_OPTION := "last"    ; events with options: "last" = bottom one (WALK AWAY on the altar), "first" = top one
 OPEN_CHEST   := true      ; boss chest: Space to open it, then Space once all the spoils have been shown
@@ -2555,16 +2557,55 @@ GetPaths() {
         }
         ; boss card: red title (THE ANCIENT SENTINEL…) or red border. Normal cards have gold /
         ; blue / orange ones. (5 DANGER stars alone doesn't mean boss: normal paths can have 5 too)
-        paths.Push({y: fy, stars: stars, reward: reward
+        paths.Push({y: fy, stars: stars, reward: reward, elite: IsElitePath(fy)
             , boss: Box(884, fy - 12, 1100, fy + 4, C_BOSS) || Box(604, fy + 10, 616, fy + 40, C_BOSS)})
         y := fy + 60
     }
     return paths
 }
 
+; MINI-BOSS / champion card: its subtitle (under the title) ends in "ELITE BATTLE" where normal cards
+; end in "THEN A BATTLE". So the word before BATTLE is long ("ELITE"), not the single letter "A".
+IsElitePath(fy) {
+    static X0 := 880, W := 420, H := 13
+    px := ReadPixels(X0, fy + 14, W, H)
+    words := [], st := -1, last := 0, gap := 0
+    loop W {
+        col := A_Index - 1, ink := false
+        loop H {
+            c := px[(A_Index - 1) * W + col + 1]
+            if Max(c >> 16 & 255, c >> 8 & 255, c & 255) > 140 {
+                ink := true
+                break
+            }
+        }
+        if ink {
+            if st < 0
+                st := col
+            last := col, gap := 0
+        } else if st >= 0 && ++gap >= 5 {
+            words.Push(last - st + 1), st := -1
+        }
+    }
+    if st >= 0
+        words.Push(last - st + 1)
+    return words.Length >= 3 && words[words.Length] >= 25 && words[words.Length - 1] >= 12
+}
+
 PickPath() {
     paths := GetPaths()
     best := 0
+    if ELITE_FIRST {                                    ; an elite path wins over everything else
+        for p in paths
+            if p.elite && !p.boss && (!best || BetterPath(p, best))
+                best := p
+        if best {
+            Log("path: ELITE (mini-boss / champion), reward " best.reward ", danger " best.stars)
+            Status("Picked the ELITE path", 1500)
+            ClickAt(1100, best.y + 20)
+            return true
+        }
+    }
     for p in paths {
         if p.boss
             continue
@@ -2615,7 +2656,7 @@ ShowState() {
     else if IsPathChoice() {
         msg := "Screen: CHOOSE YOUR PATH"
         for p in GetPaths()
-            msg .= "`n  path at y=" p.y ": " p.stars " danger, " p.reward " reward" (p.boss ? " (BOSS)" : "")
+            msg .= "`n  path at y=" p.y ": " p.stars " danger, " p.reward " reward" (p.boss ? " (BOSS)" : "") (p.elite ? " (ELITE)" : "")
     } else if !InBattle() && FindEventButton(&x, &y, &en)
         msg := "Screen: event (TO BATTLE " (en ? "ready" : "needs an option") ")"
     else
@@ -3016,7 +3057,7 @@ SettingDefs() {
     static defs := 0
     if !defs {
         defs := Map()
-        for name in ["PICK_BOSS", "AUTO_EVENTS", "OPEN_CHEST", "SKIP_VICTORY", "STOP_WHEN_BAG_FULL", "AUTO_REPLAY"
+        for name in ["PICK_BOSS", "ELITE_FIRST", "AUTO_EVENTS", "OPEN_CHEST", "SKIP_VICTORY", "STOP_WHEN_BAG_FULL", "AUTO_REPLAY"
             , "AUTO_BATTLE", "ATTACK_FALLBACK", "AUTO_DODGE", "TARGET_MOST_HP", "SCREENSHOTS", "NOTIFICATIONS"
             , "DISCORD", "DISCORD_ACTIONS", "GUI_ONTOP", "SPEAR_COMBO", "SETUP_DONE", "PARK_MOUSE"]
             defs[name] := "b"
@@ -3282,6 +3323,7 @@ BuildGui() {
     GuiCheck("AUTO_REPLAY", "Replay the land after the boss", "x20 y218")
     GuiCheck("STOP_WHEN_BAG_FULL", "Pause when the gear bag is full (Resume to go on)", "x20 y244")
     GuiNum("STALL_SECONDS", "Unstick after nothing for (s)", 20, 276, 180)
+    GuiCheck("ELITE_FIRST", "Go for MINI-BOSS / champion paths (none offered: pick as above)", "x20 y312")
 
     ; ---------- Alerts ----------
     tabs.UseTab(5)
