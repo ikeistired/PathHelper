@@ -1163,7 +1163,7 @@ AttackTable() {
         tbl := Map()
         ; Moonless Slash: two long swords, the tip counts and it's hidden behind the zone at the end
         ; Cage Swing: the fist slows its speed-up near the end, so it was pressed early (BLOCK)
-        for sig, v in Map("250/89/194", [-40, "Moonless Slash"], "178/89/142", [35, "Cage Swing"])
+        for sig, v in Map("250/89/194", [-30, "Moonless Slash"], "178/89/142", [35, "Cage Swing"])
             tbl[sig] := {ms: v[1], name: v[2], builtIn: true}
         try for line in StrSplit(IniRead(INI_FILE, "AttackTiming"), "`n", "`r") {
             if !(p := InStr(line, "="))
