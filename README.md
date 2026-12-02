@@ -4,7 +4,7 @@ An AutoHotkey v2 helper for the Roblox game **Pixel Lineage**. It plays runs for
 
 ## ⚠️ Disclaimer
 
-- **The ATTACK minigame is only played for you with the SPEAR class (the "Thrust Combo") for now.**
+- **The ATTACK minigame is only played for you with the SPEAR ("Thrust Combo") and MAGE ("Arcane Sigils") classes for now.** Pick yours next to **"Play the ATTACK minigame for me"** on the Battle tab.
   If you play another class, turn off **"Play the ATTACK minigame for me"** on the Battle tab. Answering *No* to the first-start question does this for you. When a fight reaches the point where only ATTACK is left, the helper then hands that fight to you instead of attacking.
 - Skills, dodging, paths, events, chests and replays work for every class.
 - **Use it at your own risk.** Automating a game may be against its rules or Roblox's rules.
@@ -56,7 +56,7 @@ Enter,Up,Up,Up,Enter,Enter
 | Close skills list | Keys that close the SKILLS list (default `Left,Backspace`) |
 | Move target | Keys that move the red target arrow down, then up |
 
-If a slot's keys are empty, that step is skipped. With no opener, the main skill is used from turn 1. With no main skill, it ATTACKs every turn; that only works for Spear, so other classes get the fight handed to them.
+If a slot's keys are empty, that step is skipped. With no opener, the main skill is used from turn 1. With no main skill, it ATTACKs every turn; that only works for Spear and Mage, so other classes get the fight handed to them.
 
 Use the **Try** button next to a skill during your turn in a fight. It presses those keys straight away, so you can check them before letting the helper run.
 

@@ -6,8 +6,9 @@
 ;  attacks are dodged. Keyboard only. Skills and keys are set up in the window's Battle tab.
 ;  If your HP gets low at the start of your turn it beeps and leaves the fight to you.
 ;
-;  !! The ATTACK minigame is only played for you with the SPEAR class (Thrust Combo) for now.
-;     Other classes: turn "Spear ATTACK minigame" off (Battle tab) — when only ATTACK is left,
+;  !! The ATTACK minigame is only played for you with the SPEAR (Thrust Combo) and MAGE (Arcane
+;     Sigils) classes for now: pick yours in the Battle tab.
+;     Other classes: turn the ATTACK minigame off (Battle tab) — when only ATTACK is left,
 ;     the fight is handed to you instead. Skills, dodging and paths work for every class.
 ;  Whenever the CHOOSE YOUR PATH screen shows up, this picks a path for
 ;  you, then handles the event screen: clicks the option (TRAIN, WALK AWAY, SHARPEN UP…) and
@@ -54,8 +55,9 @@ AUTO_REPLAY  := true     ; after the boss: click REPLAY LAND (popup CONTINUEs, l
 ; --- auto battle (keyboard only). The menu cursor can start on ATTACK (e.g. first fight after joining),
 ;     so it's moved to SKILLS (checked on screen) before every Enter that should open the skills list ---
 AUTO_BATTLE  := true      ; true = fight for you: turn 1 opener, then the main skill (or backup / ATTACK if out of energy) every turn until it's over
-SPEAR_COMBO  := true      ; SPEAR CLASS ONLY: play the ATTACK minigame (Thrust Combo) for you. Other classes: false
+SPEAR_COMBO  := true      ; play the ATTACK minigame for you (SPEAR and MAGE only). Other classes: false
                           ; (when only ATTACK is left, the fight is handed to you)
+MY_CLASS     := "spear"   ; whose ATTACK minigame: "spear" = Thrust Combo, "mage" = Arcane Sigils
 LOW_HP_PCT   := 25        ; your HP bar under this % at the start of your turn = the fight is handed to you (0 = never)
 LOW_HP       := 0         ; or: your HP under this number (needs MY_MAX_HP; 0 = don't use)
 MY_MAX_HP    := 0         ; your max HP (the number after the "/" over your character). HP is read from how full
@@ -514,7 +516,7 @@ DoAttack(noEnergy := true) {
     if !SPEAR_COMBO {
         if SkillsOpen()
             CloseSkills()
-        return GiveUp("Only ATTACK is left, and the ATTACK minigame is only automated for the Spear class")
+        return GiveUp("Only ATTACK is left, and the ATTACK minigame is only automated for Spear and Mage")
     }
     Stats["Attacks"]++
     Log("  " (noEnergy ? "skills did nothing — " : "") "ATTACK (Thrust Combo)")
@@ -871,6 +873,8 @@ WaitFor(test, ms) {
 ;            Margin: red = my Space, green = your Space. Magenta dots = the x I aim at.
 ; Returns a one-line summary.
 RunCombo(auto, record := false) {
+    if MY_CLASS = "mage"
+        return RunSigils(auto)
     static X0 := 700, W := 772, YTOP := 225, NR := 165, LANES := [237, 307, 377], MAXT := 1500
     static MARGIN := 12, GAP := 10
     WinGetClientPos(&wx, &wy, , , WINDOW)
@@ -1062,6 +1066,95 @@ CountComboHits(shift := 0) {
         }
         if n
             return n
+    }
+    return 0
+}
+
+; ===================== ARCANE SIGILS (mage attack timing) =====================
+; A white frame shrinks onto a rune; once it "locks on" it turns gold for ~270 ms, and Space has
+; to land then. So: one press each time a gold frame shows up, until the panel closes. This needs
+; no hit count: however many squares there are, each one gets its own gold frame.
+; Gold is counted relative to the last white-frame picture, so landed (gold) squares don't count.
+RunSigils(auto) {
+    static DELAY := 40                                  ; ms into the gold window before pressing
+    start := NowMs()
+    while !(top := SigilTop()) && NowMs() - start < 1500
+        Sleep(10)
+    if !top {
+        Log("  Arcane Sigils panel not found on screen")
+        return "Arcane Sigils panel not found on screen"
+    }
+    cap := CapOpen(420, top + 140, 1080, 340)           ; rune area … squares (relative to the top line)
+    DllCall("winmm\timeBeginPeriod", "uint", 1)
+    presses := 0, userPresses := 0, armed := false, base := 0, goldAt := 0, lastSeen := NowMs(), iter := 0
+    userDown := GetKeyState("Space", "P"), myPressT := -1000, notes := []
+    while NowMs() - start < 20000 {
+        if Mod(iter++, 5) = 0 {
+            if SigilTop()
+                lastSeen := NowMs()
+            else if NowMs() - lastSeen > 800            ; (its top line flashes gold on CAST!)
+                break
+        }
+        ud := GetKeyState("Space", "P")
+        if ud && !userDown && NowMs() - myPressT > 120 {
+            userPresses++
+            notes.Push("you: Space " (goldAt ? Round(NowMs() - goldAt) " ms after the frame turned gold" : "with no gold frame"))
+        }
+        userDown := ud
+        if !CapGrab(cap) {
+            Sleep(-1)
+            continue
+        }
+        gold := 0, white := 0
+        y := 0
+        while y < cap.h {
+            row := cap.bits + y * cap.stride
+            x := 0
+            while x < cap.w {
+                c := NumGet(row, x * 4, "UInt")
+                r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
+                if r > 200 && g > 165 && b < 160 && r - b > 60
+                    gold++
+                else if r > 215 && g > 215 && b > 215
+                    white++
+                x += 4
+            }
+            y += 6
+        }
+        now := NowMs()
+        if white >= 12                                  ; a white frame closing in: next gold is a new rune
+            armed := true, base := gold, goldAt := 0
+        else if armed && gold - base >= 20 {
+            if !goldAt
+                goldAt := now
+            if auto && now - goldAt >= DELAY {
+                Send("{Space down}")
+                myPressT := NowMs()
+                Sleep(45)
+                Send("{Space up}")
+                presses++, armed := false
+                notes.Push("me: Space " Round(myPressT - goldAt) " ms after the frame turned gold")
+            }
+        }
+        Sleep(-1)
+    }
+    DllCall("winmm\timeEndPeriod", "uint", 1)
+    CapClose(cap)
+    summary := auto ? "Arcane Sigils: pressed Space " presses "x" : "Arcane Sigils recorded: you pressed Space " userPresses "x"
+    Log("  " summary)
+    for n in notes
+        Log("    " n)
+    return summary
+}
+
+; y of the ARCANE SIGILS panel's purple top line (0 = not open)
+SigilTop() {
+    for i, c in ReadPixels(960, 50, 1, 160) {
+        if !ColorNear(c, 0xB283F3, 28)
+            continue
+        y := 50 + i - 1
+        if ColorNear(PixelAt(600, y), 0xB283F3, 28) && ColorNear(PixelAt(1300, y), 0xB283F3, 28)
+            return y
     }
     return 0
 }
@@ -2430,7 +2523,7 @@ ColorNear(c, ref, tol) => Abs((c >> 16 & 255) - (ref >> 16 & 255)) <= tol
     && Abs((c >> 8 & 255) - (ref >> 8 & 255)) <= tol && Abs((c & 255) - (ref & 255)) <= tol
 
 ; ===================== SCREEN DETECTION =====================
-IsComboOpen() => ComboTop() > 0
+IsComboOpen() => (MY_CLASS = "mage" ? SigilTop() : ComboTop()) > 0
 
 ; ComboTop once the panel has stopped sliding in (two reads 40 ms apart agree); within 12 px
 ; of the normal spot counts as the normal spot
@@ -3067,7 +3160,7 @@ SettingDefs() {
             defs[name] := "n"
         for name in ["PATH_PICK", "EVENT_OPTION", "TURN1_NAME", "TURN1_KEYS", "BOSS_NAME", "BOSS_KEYS", "TURN2_NAME"
             , "TURN2_KEYS", "TURN3_NAME", "FALLBACK_KEYS", "TURN3_KEYS", "MENU_BACK_KEYS", "TARGET_KEYS", "DISCORD_PING"
-            , "HK_PAUSE", "HK_TOGGLE", "HK_TAKE", "HK_SHOW"]
+            , "HK_PAUSE", "HK_TOGGLE", "HK_TAKE", "HK_SHOW", "MY_CLASS"]
             defs[name] := "s"
     }
     return defs
@@ -3245,9 +3338,10 @@ BuildGui() {
     GuiCheck("AUTO_BATTLE", "Fight for me", "x20 y40")
     GuiCheck("ATTACK_FALLBACK", "ATTACK when out of energy", "x140 y40")
     GuiCheck("TARGET_MOST_HP", "Aim at the foe with the most HP", "x330 y40")
-    GuiCheck("SPEAR_COMBO", "Play the ATTACK minigame for me (Thrust Combo) — SPEAR CLASS ONLY", "x20 y62")
+    GuiCheck("SPEAR_COMBO", "Play the ATTACK minigame for me, class:", "x20 y62")
+    GuiChoice("MY_CLASS", ["spear", "mage"], "x262 y58 w80")
     MainGui.Add("Text", "x38 y82 w506 cB03020"
-        , "Other classes: turn this off. When only ATTACK is left, the fight is handed to you.")
+        , "Spear and Mage only. Other classes: turn this off (only ATTACK left = the fight is handed to you).")
     MainGui.Add("GroupBox", "x16 y102 w528 h252", "Skills: name, and keys (comma-separated)")
     rows := [["Opener (turn 1)", "TURN1_NAME", "TURN1_KEYS"], ["Boss opener", "BOSS_NAME", "BOSS_KEYS"]
         , ["Main (every turn)", "TURN2_NAME", "TURN2_KEYS"], ["Backup skill", "TURN3_NAME", "TURN3_KEYS"]
