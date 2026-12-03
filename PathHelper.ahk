@@ -157,7 +157,7 @@ PickedAt := 0          ; when we last picked a path; event screens are only hand
 Paths := 0
 LastProgress := 0      ; last time a known screen was handled (or a battle was going on)
 Recoveries := 0        ; stall recoveries in a row without progress
-Stats := Map("Wins", 0, "Clears", 0, "Bosses", 0, "Handovers", 0, "Recoveries", 0, "Jumps", 0, "Attacks", 0, "Dodges", 0, "Runs", 0)
+Stats := Map("Wins", 0, "Clears", 0, "Bosses", 0, "Handovers", 0, "Recoveries", 0, "Jumps", 0, "Attacks", 0, "Dodges", 0, "Runs", 0, "Valor", 0)
 FarmAltar := false     ; torment farm picked a Blood Altar path: its event gets OFFER BLOOD (the first option)
 OnTime := 0            ; ms the helper has been switched on (for per-hour rates)
 OnSince := 0
@@ -2783,8 +2783,18 @@ FarmPath(paths) {
     return 1
 }
 
-; RETURN HOME (bottom left) twice; the RETURNED HOME box is handled by TormentNav
+; RETURN HOME (bottom left) twice; the RETURNED HOME box is handled by TormentNav.
+; The run ends here: its valor (top right) is added up and the stats card goes to Discord.
 GoHome(why) {
+    v := ReadRunValor()
+    if v < 0 {
+        Log("torment farm: couldn't read this run's valor (top right) — counted 0")
+        Screenshot("valor-unreadable")
+        v := 0
+    }
+    Stats["Runs"]++, Stats["Valor"] += v
+    Log("torment run " Stats["Runs"] ": +" v " valor (total " Stats["Valor"] ", " ValorRate() ")")
+    DiscordStats("Torment run #" Stats["Runs"] ": +" v " valor", 0xB46EFF)
     Log("torment farm: " why " — RETURN HOME")
     Status("Torment farm: " why " — going home", 1500)
     ClickAt(142, 1045)
@@ -2793,6 +2803,108 @@ GoHome(why) {
     Park()
     Sleep(800)
     return -1
+}
+
+ValorRate() {
+    hours := (OnTime + (On && !Paused ? A_TickCount - OnSince : 0)) / 3600000
+    return hours >= 0.05 ? Round(Stats["Valor"] / hours) " valor/h" : "— valor/h"
+}
+
+; This run's valor: the "+N" next to the pink gem at the top right of the path screen. -1 = can't read.
+; Digits are matched against the game's own font (from its castle counters / this counter). The 7
+; has never been seen: a digit that matches nothing else but has a full top bar and a thin bottom is 7.
+ReadRunValor() {
+    static X0 := 1862, W := 56, Y0 := 72, H := 20
+    static T := [["+", "000000|001000|001000|001000|111111|111110|001000|001000|000000"]
+        , ["0", "011100|110110|100010|100111|111111|110011|100010|110110|011100"]
+        , ["0", "01110|11011|10001|10011|10111|11001|10001|11011|01110"]
+        , ["0", "001110|011011|110011|110011|110111|110011|110011|011011|001110"]
+        , ["1", "0011|1111|0011|0011|0011|0011|0011|0011|0011"]
+        , ["2", "011100|110110|100010|000010|000110|001100|011000|110000|111111"]
+        , ["2", "0011100|0110110|1100010|0000110|0000100|0001100|0011000|0110000|1111111"]
+        , ["3", "011100|110110|000011|000010|001110|000010|000011|110011|011100"]
+        , ["3", "001110|011011|000001|000011|001110|000011|000001|110011|001110"]
+        , ["4", "0001100|0001100|0011100|0010100|0100100|1100110|1111111|0000110|0000100"]
+        , ["5", "11111|11000|10000|11110|10011|00001|10001|11011|01110"]
+        , ["6", "001100|011000|110000|111110|110110|100011|100010|110110|011100"]
+        , ["6", "000110|011100|010000|111110|110011|110011|110011|010011|001110"]
+        , ["8", "001110|011011|010011|010011|011110|010011|110001|011011|001110"]
+        , ["9", "011100|110110|110011|110011|110011|011111|000010|000110|011000"]]
+    px := ReadPixels(X0, Y0, W, H)
+    lines := [], top := 0, bot := 0                     ; the area as rows of "0"/"1" (1 = bright ink)
+    loop H {
+        y := A_Index - 1, s := ""
+        loop W {
+            c := px[y * W + A_Index]
+            s .= Max(c >> 16 & 255, c >> 8 & 255, c & 255) > 150 ? "1" : "0"
+        }
+        lines.Push(s)
+        if InStr(s, "1")
+            top := top ? top : A_Index, bot := A_Index
+    }
+    if !top || bot - top + 1 < 8
+        return -1
+    top := bot - 8                                      ; the 9 digit rows (the "+" sits a row lower)
+    band := []
+    loop 9
+        band.Push(lines[top + A_Index - 1])
+    text := "", x := 1
+    while x <= W {
+        colInk := false
+        for r in band
+            colInk := colInk || SubStr(r, x, 1) = "1"
+        if !colInk {
+            x++
+            continue
+        }
+        x0 := x
+        loop {                                          ; to the end of this glyph (first empty column)
+            x++
+            more := false
+            for r in band
+                more := more || SubStr(r, x, 1) = "1"
+        } until !more || x > W
+        rows := []
+        for r in band
+            rows.Push(SubStr(r, x0, x - x0))
+        best := "", bestS := 1.0
+        for t in T {
+            s := GlyphDiff(rows, StrSplit(t[2], "|"))
+            if s < bestS
+                bestS := s, best := t[1]
+        }
+        if bestS > 0.25 {                               ; nothing close: 7, or unreadable
+            top1 := StrLen(StrReplace(rows[1], "0")), last := StrLen(StrReplace(rows[9], "0"))
+            if !(top1 >= 4 && last <= 2)
+                return -1
+            best := "7"
+        }
+        text .= best
+    }
+    text := LTrim(text, "+")
+    return RegExMatch(text, "^\d{1,4}$") ? Integer(text) : -1
+}
+; Share of pixels that differ between two glyphs (best of shifting one by a column either way)
+GlyphDiff(a, b) {
+    if Abs(StrLen(a[1]) - StrLen(b[1])) > 1
+        return 1.0
+    best := 1.0
+    for off in [-1, 0, 1] {
+        diff := 0, n := 0
+        loop 9 {
+            ra := a[A_Index], rb := b[A_Index]
+            loop Max(StrLen(ra), StrLen(rb)) + 1 {
+                i := A_Index
+                pa := SubStr(ra, i, 1) = "1", ib := i - off
+                pb := ib >= 1 && SubStr(rb, ib, 1) = "1"
+                if pa || pb
+                    n++, diff += pa != pb
+            }
+        }
+        if n && diff / n < best
+            best := diff / n
+    }
+    return best
 }
 
 ; HP % from the bar in the PARTY panel (left side of the path screen); -1 = not seen.
@@ -2825,8 +2937,7 @@ TormentNav() {
     if IsPathChoice() || InBattle()
         return false
     if FindSolidIn(C_GOLD, 850, 690, 1070, 760, &x, &y) {               ; RETURNED HOME box
-        Stats["Runs"]++
-        Log("torment farm: RETURN TO CASTLE (run " Stats["Runs"] ")")
+        Log("torment farm: RETURN TO CASTLE")
         return FarmClick(960, 722, () => FindSolidIn(C_GOLD, 850, 690, 1070, 760, &x2, &y2))
     }
     if FindSolidIn(C_GOLD, 1690, 1025, 1905, 1075, &x, &y) {            ; castle: SET OUT > (bottom right)
@@ -2914,7 +3025,7 @@ StatsLine() {
     s := ms // 1000
     line := "Wins " Stats["Wins"] " · Clears " Stats["Clears"] " · Bosses " Stats["Bosses"]
         . " · Backup skill " Stats["Jumps"] " · Attacks " Stats["Attacks"] " · Dodges " Stats["Dodges"] " · Handed to you " Stats["Handovers"]
-        . " · Recoveries " Stats["Recoveries"] (TORMENT_FARM ? " · Torment runs " Stats["Runs"] : "")
+        . " · Recoveries " Stats["Recoveries"] (TORMENT_FARM ? " · Torment runs " Stats["Runs"] " · Valor " Stats["Valor"] " (" ValorRate() ")" : "")
         . "`nRunning " Format("{:d}h {:02d}m", s // 3600, Mod(s // 60, 60))
     if hours >= 0.05
         line .= Format("  ({:.1f} wins/h, {:.2f} clears/h)", Stats["Wins"] / hours, Stats["Clears"] / hours)
@@ -2965,6 +3076,10 @@ DiscordStats(title, color) {
     fields .= '{"name":"Running","value":' Json(Format("{:d}h {:02d}m", s // 3600, Mod(s // 60, 60))) ',"inline":true},'
     rate := hours >= 0.05 ? Format("{:.1f} wins/h · {:.2f} clears/h", Stats["Wins"] / hours, Stats["Clears"] / hours) : "—"
     fields .= '{"name":"Rate","value":' Json(rate) ',"inline":true}'
+    if TORMENT_FARM || Stats["Runs"]
+        fields .= ',{"name":"Torment runs","value":' Json(String(Stats["Runs"])) ',"inline":true}'
+            . ',{"name":"Valor earned","value":' Json(String(Stats["Valor"])) ',"inline":true}'
+            . ',{"name":"Valor / hour","value":' Json(ValorRate()) ',"inline":true}'
     DiscordSend('{"embeds":[{"title":' Json(title) ',"color":' color ',"fields":[' fields ']'
         . ',"footer":{"text":"Pixel Lineage helper"},"timestamp":' Json(UtcNow()) '}]}', url)
 }
