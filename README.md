@@ -75,6 +75,7 @@ When skills run out of energy, it goes main skill → backup skill → ATTACK (i
   - How paths are picked (*best* = most reward stars, then the least danger)
   - Boss, events, chest, victory skip and replay
   - Go for MINI-BOSS / champion paths: takes an *ELITE BATTLE* path whenever one is offered, otherwise picks as usual
+  - Torment farm: start it at the castle. It opens Torment floor 1 (SET OUT → CHOOSE A MODE → CLIMB SOLO → 1 → SET OUT!), takes Scout, then Blood Altar (offers blood), else the path with the fewest danger stars, and goes home right before the boss to start over. With HP at 25% or less on a path screen it goes home too.
   - Pause when the gear bag is full
 - **Alerts**: Windows notifications, screenshots, and Discord (optional).
 - **Keys**: hotkeys, the first-start question again, and resetting all settings.

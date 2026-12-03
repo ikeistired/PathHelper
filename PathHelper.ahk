@@ -46,6 +46,9 @@ PATH_PICK    := "best"    ; "best" = most REWARD stars (same reward: fewest DANG
 PICK_BOSS    := true      ; when the boss is the only path left: true = click it, false = leave it to you
 ELITE_FIRST  := false     ; true = take a MINI-BOSS / champion path (an "ELITE BATTLE") whenever one is offered;
                           ; none offered: pick by PATH_PICK as usual
+TORMENT_FARM := false     ; true = farm Torment floor 1 for Valor: castle → SET OUT → CHOOSE A MODE → CLIMB SOLO →
+                          ; floor 1 → SET OUT!; paths: Scout, then Blood Altar (offer blood), else fewest danger
+                          ; stars; at the boss card (or HP 25% or less on a path screen) RETURN HOME and start over
 AUTO_EVENTS  := true      ; true = also click the event option + TO BATTLE!; false = only pick the path
 EVENT_OPTION := "last"    ; events with options: "last" = bottom one (WALK AWAY on the altar), "first" = top one
 OPEN_CHEST   := true      ; boss chest: Space to open it, then Space once all the spoils have been shown
@@ -154,7 +157,8 @@ PickedAt := 0          ; when we last picked a path; event screens are only hand
 Paths := 0
 LastProgress := 0      ; last time a known screen was handled (or a battle was going on)
 Recoveries := 0        ; stall recoveries in a row without progress
-Stats := Map("Wins", 0, "Clears", 0, "Bosses", 0, "Handovers", 0, "Recoveries", 0, "Jumps", 0, "Attacks", 0, "Dodges", 0)
+Stats := Map("Wins", 0, "Clears", 0, "Bosses", 0, "Handovers", 0, "Recoveries", 0, "Jumps", 0, "Attacks", 0, "Dodges", 0, "Runs", 0)
+FarmAltar := false     ; torment farm picked a Blood Altar path: its event gets OFFER BLOOD (the first option)
 OnTime := 0            ; ms the helper has been switched on (for per-hour rates)
 OnSince := 0
 Paused := false        ; F6: on, but not doing anything (session kept)
@@ -331,10 +335,11 @@ Check() {
             Park()
             WaitGone(IsLandCleared, 2000)
             MouseBack(mx, my)
+        } else if TORMENT_FARM && TormentNav() {         ; castle / SET OUT menus / RETURNED HOME
         } else if IsPathChoice() && !IsLandCleared() {
             NewFight()
             MouseGetPos(&mx, &my)
-            if PickPath() {
+            if PickPath() = 1 {
                 PickedAt := A_TickCount
                 if AUTO_EVENTS && WaitForEvent(3000)    ; jump straight on the event screen once it settles
                     HandleEvent()
@@ -411,11 +416,12 @@ DoTurn() {
             Park()
     }
     useNum :=LOW_HP > 0 && MY_MAX_HP > 0
-    if useNum || LOW_HP_PCT > 0 {
+    lowPct := TORMENT_FARM ? Max(LOW_HP_PCT, 26) : LOW_HP_PCT    ; torment farm: never fight on at 25% or less
+    if useNum || lowPct > 0 {
         hp := MyHp(&how, &pct)
         if hp >= 0
             Log("turn " (Turns + 1) ": your HP ≈ " (MY_MAX_HP > 0 ? hp " / " MY_MAX_HP : pct "%") how)
-        if hp >= 0 && (useNum && hp < LOW_HP || LOW_HP_PCT > 0 && pct < LOW_HP_PCT)
+        if hp >= 0 && (useNum && hp < LOW_HP || lowPct > 0 && pct < lowPct)
             return HandOver("Your HP is low (≈ " (MY_MAX_HP > 0 ? hp : pct "%") ")", "low-hp")
     }
     Turns++
@@ -2561,6 +2567,7 @@ FindPopupContinue(&cy) {
     return false
 }
 IsPathChoice()  => Near(1097, 150, C_BANNER) && Near(900, 135, C_BANNER)
+    || Near(1097, 170, C_BANNER) && Near(900, 155, C_BANNER)     ; Torment: 20 px lower (modifier line above it)
 ; green bar on the REPLAY LAND card: x 607-614 normally, x 617-624 while the mouse hovers the card
 IsLandCleared() => Near(1097, 150, C_BANNER) && Box(605, 548, 626, 552, C_REPLAY) && Box(605, 598, 626, 602, C_REPLAY)
 InBattle()      => Near(22, 900, C_FRAME)
@@ -2622,7 +2629,7 @@ FindEventChoice(btnY, &cy) {
     }
     if !bars.Length
         return false
-    cy := EVENT_OPTION = "first" ? bars[1] : bars[bars.Length]
+    cy := EVENT_OPTION = "first" || FarmAltar ? bars[1] : bars[bars.Length]
     return true
 }
 
@@ -2660,8 +2667,23 @@ GetPaths() {
 ; MINI-BOSS / champion card: its subtitle (under the title) ends in "ELITE BATTLE" where normal cards
 ; end in "THEN A BATTLE". So the word before BATTLE is long ("ELITE"), not the single letter "A".
 IsElitePath(fy) {
-    static X0 := 880, W := 420, H := 13
-    px := ReadPixels(X0, fy + 14, W, H)
+    words := SubtitleWords(fy)
+    return words.Length >= 3 && words[words.Length] >= 25 && words[words.Length - 1] >= 12
+}
+; Torment valor paths, by the subtitle's first words (5 letters ≈ 30 px, the dash ≈ 4 px):
+; "SCOUT - …" = 5-letter word, dash; "BLOOD ALTAR - …" = two 5-letter words, dash.
+; shortcut: any other 5-letter path type would read as Scout; check the log if a wrong path gets picked
+ValorKind(fy) {
+    w := SubtitleWords(fy)
+    five(i) => w.Length >= i && w[i] >= 26 && w[i] <= 36
+    dash(i) => w.Length >= i && w[i] <= 7
+    return five(1) && dash(2) ? "scout" : five(1) && five(2) && dash(3) ? "altar" : ""
+}
+; Widths (px) of the ink runs in a path card's subtitle line (the gold one under the title).
+; Rows fy+12…fy+31 hold it in normal and Torment cards (Torment draws it ~5 px lower).
+SubtitleWords(fy) {
+    static X0 := 880, W := 420, H := 20
+    px := ReadPixels(X0, fy + 12, W, H)
     words := [], st := -1, last := 0, gap := 0
     loop W {
         col := A_Index - 1, ink := false
@@ -2682,12 +2704,16 @@ IsElitePath(fy) {
     }
     if st >= 0
         words.Push(last - st + 1)
-    return words.Length >= 3 && words[words.Length] >= 25 && words[words.Length - 1] >= 12
+    return words
 }
 
+; Returns 1 = a path was clicked, -1 = went home (torment farm), 0 = nothing done
 PickPath() {
+    global FarmAltar := false
     paths := GetPaths()
     best := 0
+    if TORMENT_FARM
+        return FarmPath(paths)
     if ELITE_FIRST {                                    ; an elite path wins over everything else
         for p in paths
             if p.elite && !p.boss && (!best || BetterPath(p, best))
@@ -2723,6 +2749,115 @@ PickPath() {
     Log("path: reward " best.reward ", danger " best.stars " (reward/danger of the " paths.Length " paths: " list ")")
     Status("Picked path: reward " best.reward ", danger " best.stars, 1500)
     ClickAt(1100, best.y + 20)
+    return true
+}
+
+; ===================== TORMENT FARM =====================
+; Path screen in a Torment farm run: home at the boss card or at low HP; else Scout, then Blood Altar
+; (only with HP over 45%: offering costs 20%), else the fewest DANGER stars.
+FarmPath(paths) {
+    if !paths.Length
+        return 0
+    hp := PartyHpPct()
+    allBoss := true
+    for p in paths
+        allBoss := allBoss && p.boss
+    if allBoss || hp >= 0 && hp <= 25
+        return GoHome(allBoss ? "boss next" : "HP " hp "%")
+    pick := 0, why := ""
+    for want in ["scout", "altar"] {
+        for p in paths
+            if !p.boss && !pick && (want = "scout" || hp < 0 || hp > 45) && ValorKind(p.y) = want
+                pick := p, why := want = "scout" ? "SCOUT (valor)" : "BLOOD ALTAR (valor)"
+    }
+    if !pick {
+        for p in paths
+            if !p.boss && (!pick || p.stars < pick.stars)
+                pick := p
+        why := "fewest danger stars"
+    }
+    global FarmAltar := InStr(why, "ALTAR") > 0
+    Log("path: " why ", danger " pick.stars (hp >= 0 ? " (HP " hp "%)" : ""))
+    Status("Torment farm: " why, 1500)
+    ClickAt(1100, pick.y + 20)
+    return 1
+}
+
+; RETURN HOME (bottom left) twice; the RETURNED HOME box is handled by TormentNav
+GoHome(why) {
+    Log("torment farm: " why " — RETURN HOME")
+    Status("Torment farm: " why " — going home", 1500)
+    ClickAt(142, 1045)
+    Sleep(150)
+    ClickAt(142, 1045)
+    Park()
+    Sleep(800)
+    return -1
+}
+
+; HP % from the bar in the PARTY panel (left side of the path screen); -1 = not seen.
+; Fill is green (other colors when low); the lost part is dark red 3A1A1A.
+PartyHpPct() {
+    y0 := 0, fc := 0
+    px := ReadPixels(82, 180, 16, 60)                   ; the bar's left end: one solid bright color
+    loop 60 {
+        r := A_Index - 1, c := px[r * 16 + 3]
+        if Lum(c) >= 150 && px[r * 16 + 7] = c && px[r * 16 + 11] = c && px[r * 16 + 15] = c {
+            y0 := 180 + r, fc := c
+            break
+        }
+    }
+    if !y0
+        return -1
+    fill := 0, lost := 0
+    for c in ReadPixels(81, y0 + 1, 181, 1) {           ; (row above the "3211/3649" text)
+        if ColorNear(c, 0x3A1A1A, 24)
+            lost++
+        else if ColorNear(c, fc, 30)
+            fill++
+    }
+    return fill + lost >= 150 ? Round(fill * 100 / (fill + lost)) : -1
+}
+
+; Castle → SET OUT → CHOOSE A MODE → CLIMB SOLO → floor 1 → SET OUT!, and RETURN TO CASTLE after
+; going home. True if it clicked something.
+TormentNav() {
+    if IsPathChoice() || InBattle()
+        return false
+    if FindSolidIn(C_GOLD, 850, 690, 1070, 760, &x, &y) {               ; RETURNED HOME box
+        Stats["Runs"]++
+        Log("torment farm: RETURN TO CASTLE (run " Stats["Runs"] ")")
+        return FarmClick(960, 722, () => FindSolidIn(C_GOLD, 850, 690, 1070, 760, &x2, &y2))
+    }
+    if FindSolidIn(C_GOLD, 1690, 1025, 1905, 1075, &x, &y) {            ; castle: SET OUT > (bottom right)
+        Log("torment farm: SET OUT")
+        return FarmClick(1798, 1049, () => FindSolidIn(C_GOLD, 1690, 1025, 1905, 1075, &x2, &y2))
+    }
+    setOut() => Near(808, 760, 0x6EAAFF) && Near(1110, 760, 0x6EAAFF)  ; SET OUT box: blue FIND A PARTY
+    if setOut() {
+        Log("torment farm: CHOOSE A MODE")
+        return FarmClick(1318, 760, setOut)
+    }
+    modes() => Near(560, 799, C_GOLD) && Near(660, 799, C_GOLD) && Near(995, 799, C_GOLD)   ; CLIMB SOLO + START
+    if modes() {
+        Log("torment farm: CLIMB SOLO")
+        return FarmClick(611, 799, modes)
+    }
+    tower() => Near(1240, 909, C_GOLD) && Near(1450, 909, C_GOLD)       ; TORMENT TOWER: SET OUT!
+    if tower() {
+        Log("torment farm: floor 1, SET OUT!")
+        ClickAt(638, 864)                               ; floor 1 at the bottom of the tower
+        Sleep(500)
+        return FarmClick(1343, 909, tower)
+    }
+    return false
+}
+FarmClick(x, y, still) {
+    MouseGetPos(&mx, &my)
+    ClickAt(x, y)
+    Park()
+    WaitGone(still, 3000)
+    MouseBack(mx, my)
     return true
 }
 
@@ -2779,7 +2914,7 @@ StatsLine() {
     s := ms // 1000
     line := "Wins " Stats["Wins"] " · Clears " Stats["Clears"] " · Bosses " Stats["Bosses"]
         . " · Backup skill " Stats["Jumps"] " · Attacks " Stats["Attacks"] " · Dodges " Stats["Dodges"] " · Handed to you " Stats["Handovers"]
-        . " · Recoveries " Stats["Recoveries"]
+        . " · Recoveries " Stats["Recoveries"] (TORMENT_FARM ? " · Torment runs " Stats["Runs"] : "")
         . "`nRunning " Format("{:d}h {:02d}m", s // 3600, Mod(s // 60, 60))
     if hours >= 0.05
         line .= Format("  ({:.1f} wins/h, {:.2f} clears/h)", Stats["Wins"] / hours, Stats["Clears"] / hours)
@@ -3150,7 +3285,7 @@ SettingDefs() {
     static defs := 0
     if !defs {
         defs := Map()
-        for name in ["PICK_BOSS", "ELITE_FIRST", "AUTO_EVENTS", "OPEN_CHEST", "SKIP_VICTORY", "STOP_WHEN_BAG_FULL", "AUTO_REPLAY"
+        for name in ["PICK_BOSS", "ELITE_FIRST", "TORMENT_FARM", "AUTO_EVENTS", "OPEN_CHEST", "SKIP_VICTORY", "STOP_WHEN_BAG_FULL", "AUTO_REPLAY"
             , "AUTO_BATTLE", "ATTACK_FALLBACK", "AUTO_DODGE", "TARGET_MOST_HP", "SCREENSHOTS", "NOTIFICATIONS"
             , "DISCORD", "DISCORD_ACTIONS", "GUI_ONTOP", "SPEAR_COMBO", "SETUP_DONE", "PARK_MOUSE"]
             defs[name] := "b"
@@ -3418,6 +3553,9 @@ BuildGui() {
     GuiCheck("STOP_WHEN_BAG_FULL", "Pause when the gear bag is full (Resume to go on)", "x20 y244")
     GuiNum("STALL_SECONDS", "Unstick after nothing for (s)", 20, 276, 180)
     GuiCheck("ELITE_FIRST", "Go for MINI-BOSS / champion paths (none offered: pick as above)", "x20 y312")
+    GuiCheck("TORMENT_FARM", "Torment farm: floor 1 for Valor, home before the boss, repeat", "x20 y338")
+    MainGui.Add("Text", "x38 y358 w506 c777777", "Start it at the castle. Scout, then Blood Altar, else fewest danger stars."
+        . " HP 25% or less on a path screen: home and start over.")
 
     ; ---------- Alerts ----------
     tabs.UseTab(5)
