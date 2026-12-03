@@ -283,6 +283,7 @@ TakeOver() {
 
 Check() {
     global Busy, PickedAt, LastProgress, Recoveries
+    static popStuck := 0, popSkipUntil := 0            ; a CONTINUE popup that clicking doesn't close
     if Busy
         return
     if !WinActive(WINDOW) {
@@ -302,15 +303,22 @@ Check() {
         } else if AUTO_DODGE && !HumanTurn && (dty := DodgePanel(&dkind)) {   ; enemy attack: dodge it
             Log("enemy attack (" (dkind = "barrage" ? "BARRAGE" : "INCOMING") ") — dodging")
             Stats["Dodges"] += DodgeRun(dty, dkind)
-        } else if FindPopupContinue(&cy) {               ; ELITE DEFEATED / "…CLEARED!" / BACK INTO THE FRAY!
+        } else if A_TickCount > popSkipUntil && FindPopupContinue(&cy) {   ; ELITE DEFEATED / "…CLEARED!" / BACK INTO THE FRAY!
             NewFight()
             Log("popup: CONTINUE")
             MouseGetPos(&mx, &my)
             Status("CONTINUE", 1500)
             ClickAt(960, cy + 20)
             Park()
-            WaitGone(() => FindPopupContinue(&y2), 2000) ; don't click twice (2nd click would hit a path card)
+            gone := WaitGone(() => FindPopupContinue(&y2), 2000) ; don't click twice (2nd click would hit a path card)
             MouseBack(mx, my)
+            if gone
+                popStuck := 0
+            else if ++popStuck >= 3 {                    ; (it once clicked one for 7 minutes)
+                Log("  CONTINUE doesn't close this popup — leaving it alone for 20 s")
+                Screenshot("continue-stuck")
+                popStuck := 0, popSkipUntil := A_TickCount + 20000
+            }
         } else if OPEN_CHEST && IsChest() {
             NewFight()
             if Count("Bosses")
@@ -1176,10 +1184,11 @@ SigilTop() {
 ; Speeds differ per attack, so each attack's speed is measured while it moves (like the combo).
 
 ; Finds an enemy-attack panel: returns the y of its top line (0 = none), kind "incoming" / "barrage"
+; Read on the right half: the helper's own status tooltip / strip (top left, x 10-800) covers the left
 DodgePanel(&kind := "") {
     kind := ""
     run := 0, k := ""
-    for i, c in ReadPixels(430, 60, 1, 200) {
+    for i, c in ReadPixels(1490, 60, 1, 200) {
         kk := LineKind(c)
         run := kk != "" && kk = k ? run + 1 : (kk != "" ? 1 : 0)
         k := kk
@@ -1187,15 +1196,15 @@ DodgePanel(&kind := "") {
             continue
         y0 := 60 + i - 3
         n := 0
-        for c2 in ReadPixels(1490, y0, 1, 6)             ; same line on the right side of the panel
+        for c2 in ReadPixels(1300, y0, 1, 6)             ; same line further in
             n += LineKind(c2) = k
         if n < 3
             continue
         if k = "incoming"
-            ok := ColorNear(PixelAt(700, y0 + 12), 0x1A1C31, 16) && ColorNear(PixelAt(1000, y0 + 12), 0x1A1C31, 16)
+            ok := ColorNear(PixelAt(1100, y0 + 12), 0x1A1C31, 16) && ColorNear(PixelAt(1000, y0 + 12), 0x1A1C31, 16)
                 && ColorNear(PixelAt(1000, y0 + 45), 0x1A1C31, 16)     ; dark title strip under the line
         else
-            ok := Lum(PixelAt(700, y0 + 40)) < 130 && Lum(PixelAt(700, y0 + 240)) < 130
+            ok := Lum(PixelAt(1150, y0 + 40)) < 130 && (Lum(PixelAt(700, y0 + 240)) < 130 || Lum(PixelAt(1150, y0 + 240)) < 130)
         if ok {
             kind := k
             return y0
@@ -2789,6 +2798,12 @@ FarmPath(paths) {
 ; The run ends here: its valor (top right) is added up and the stats card goes to Discord.
 GoHome(why) {
     v := ReadRunValor()
+    loop 10 {                                           ; it read fine on the saved screenshots: retry briefly
+        if v >= 0
+            break
+        Sleep(150)
+        v := ReadRunValor()
+    }
     if v < 0 {
         Log("torment farm: couldn't read this run's valor (top right) — counted 0")
         Screenshot("valor-unreadable")
