@@ -1319,18 +1319,8 @@ SigMatch(sig, want) {
     return Abs(a[1] - b[1]) <= 1 && Abs(a[2] - b[2]) <= 1 && Abs(a[3] - b[3]) <= Max(4, b[3] * 0.08)
 }
 
-; y of the panel's top line (one quick read of the column at x=430), 0 = gone
-TopLineY(kind) {
-    run := 0
-    for i, c in ReadPixels(430, 60, 1, 200) {
-        if LineKind(c) = kind {
-            if ++run = 3
-                return 60 + i - 3
-        } else
-            run := 0
-    }
-    return 0
-}
+; y of the panel's top line, 0 = gone (the full panel check: a boss's portrait at the top has the same red)
+TopLineY(kind) => (y := DodgePanel(&k)) && k = kind ? y : 0
 
 ; Waits until the panel stops sliding in; returns its final top line (0 = it went away)
 DodgeSettle(ty, kind) {
