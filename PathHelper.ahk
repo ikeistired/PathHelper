@@ -151,6 +151,7 @@ Busy := false
 Turns := 0             ; my turns taken by the auto battle in the current fight
 HumanTurn := false     ; true once the auto battle has handed this fight over to you
 HpBar := 0             ; where your HP bar was last seen this fight (capture coordinates)
+LastPct := -1, BigHit := 0   ; this fight: your HP % last turn, and the most HP % lost between two turns
 LastWasJump := false   ; last turn fell back to Jump (not enough energy for Dragon Lance)
 BossFight := false     ; the boss path was picked: turn 1 uses Wyrm Impaler
 PickedAt := 0          ; when we last picked a path; event screens are only handled shortly after
@@ -413,7 +414,7 @@ Recover() {
 ; nothing too. Keeps going until the fight is over (enemy attacks are dodged in between). The fight
 ; is handed to you when your HP is under LOW_HP at the start of a turn, or after MAX_AUTO_TURNS.
 DoTurn() {
-    global Turns, HumanTurn, LastWasJump
+    global Turns, HumanTurn, LastWasJump, LastPct, BigHit
     if HumanTurn
         return                                          ; your fight now; wait for it to end
     if !MenuSteady(Turns = 0 ? BATTLE_START_DELAY : NEXT_TURN_DELAY) || !On || !WinActive(WINDOW)
@@ -431,6 +432,11 @@ DoTurn() {
             Log("turn " (Turns + 1) ": your HP ≈ " (MY_MAX_HP > 0 ? hp " / " MY_MAX_HP : pct "%") how)
         if hp >= 0 && (useNum && hp < LOW_HP || lowPct > 0 && pct < lowPct)
             return HandOver("Your HP is low (≈ " (MY_MAX_HP > 0 ? hp : pct "%") ")", "low-hp")
+        if hp >= 0 {                                    ; one more hit like this fight's biggest would kill you
+            BigHit := LastPct > pct ? Max(BigHit, LastPct - pct) : BigHit, LastPct := pct
+            if BigHit > 0 && pct <= BigHit
+                return HandOver("One more hit like this enemy's biggest (-" BigHit "%) would kill you (HP " pct "%)", "low-hp")
+        }
     }
     Turns++
     if Turns = 1 {
@@ -605,10 +611,10 @@ GiveUp(why) {
 
 ; Called whenever a screen outside battle shows up: the next battle starts fresh
 NewFight() {
-    global Turns, HumanTurn, LastWasJump, BossFight, HpBar
+    global Turns, HumanTurn, LastWasJump, BossFight, HpBar, LastPct, BigHit
     if HumanTurn
         ClearTip()
-    HpBar := 0
+    HpBar := 0, LastPct := -1, BigHit := 0
     Turns := 0
     HumanTurn := false
     LastWasJump := false
@@ -915,7 +921,7 @@ RunCombo(auto, record := false) {
     YCAP := YTOP + shift
     target := ATTACK_TARGET_X ? ATTACK_TARGET_X : 1004
     presses := 0, userPresses := 0, armed := true, lastPress := -1000, myPressT := -1000
-    pos := 0, lane := 0, lastPos := 0, lastLane := 0, lastPosT := 0, pressPos := 0, pressLane := 0, gap := false
+    pos := 0, lane := 0, lastPos := 0, lastLane := 0, lastPosT := 0, pressPos := 0, pressLane := 0, hitGap := false
     speed := 0.88, samples := 0                         ; px/ms (measured ~880 px/s in your video)
     frameMs := 17.0, lastFrameT := 0
     releaseAt := 0, closedSince := 0, wasOpen := false, iter := 0, open := true, hits := 0
@@ -1003,8 +1009,8 @@ RunCombo(auto, record := false) {
                 }
             }
             if !pos && now - lastPress > 60
-                gap := true                             ; shield gone after my press (hit)
-            if !armed && pos && now - lastPress > 120 && (gap || lane != pressLane || pos > pressPos + 120)
+                hitGap := true                             ; shield gone after my press (hit)
+            if !armed && pos && now - lastPress > 120 && (hitGap || lane != pressLane || pos > pressPos + 120)
                 armed := true                           ; a new shield came in
             if pos
                 lastPos := pos, lastLane := lane, lastPosT := now
@@ -1019,7 +1025,7 @@ RunCombo(auto, record := false) {
                     releaseAt := myPressT + 45
                     presses++
                     armed := false
-                    lastPress := myPressT, pressPos := pos, pressLane := lane, gap := false
+                    lastPress := myPressT, pressPos := pos, pressLane := lane, hitGap := false
                     mark := 0xE00000
                     notes.Push("me: Space with the shield at x=" pos " (" (pos - target) " px from " target ", lane " lane
                         . ", " Round(speed * 1000) " px/s, waited " Round(Max(eta, 0)) " ms, aimed " ATTACK_LEAD_MS " ms early)")
@@ -2798,12 +2804,6 @@ FarmPath(paths) {
 ; The run ends here: its valor (top right) is added up and the stats card goes to Discord.
 GoHome(why) {
     v := ReadRunValor()
-    loop 10 {                                           ; it read fine on the saved screenshots: retry briefly
-        if v >= 0
-            break
-        Sleep(150)
-        v := ReadRunValor()
-    }
     if v < 0 {
         Log("torment farm: couldn't read this run's valor (top right) — counted 0")
         Screenshot("valor-unreadable")
@@ -2874,7 +2874,7 @@ ReadRunValor() {
             x++
             continue
         }
-        x0 := x
+        gx := x                                         ; (not x0: names ignore case, X0 is the area's x)
         loop {                                          ; to the end of this glyph (first empty column)
             x++
             more := false
@@ -2883,7 +2883,7 @@ ReadRunValor() {
         } until !more || x > W
         rows := []
         for r in band
-            rows.Push(SubStr(r, x0, x - x0))
+            rows.Push(SubStr(r, gx, x - gx))
         best := "", bestS := 1.0
         for t in T {
             s := GlyphDiff(rows, StrSplit(t[2], "|"))

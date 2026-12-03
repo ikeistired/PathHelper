@@ -67,6 +67,7 @@ When skills run out of energy, it goes main skill → backup skill → ATTACK (i
 - **Give me the fight below HP %**: if your HP bar is under this % at the start of your turn, it beeps and leaves the fight to you. The default is 25%.
 - **Or below HP (number)**: this needs your max HP, which is the number after the `/` over your character.
 - **Max turns per fight**: hands a fight over if it goes on too long.
+- **Big hits**: it also hands the fight over when your HP % is no more than the biggest chunk this enemy has taken off you between two turns, because one more hit like that would kill you.
 
 ## Other tabs
 
