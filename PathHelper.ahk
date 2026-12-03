@@ -2089,25 +2089,37 @@ RunCursorBar(ty, mode, adj := 0, atkTxt := "") {
 }
 
 ; light-blue / white boxes on the bar row → [{l, r, c (center of the white part), done}]
+; The cursor (red/orange with a dark outline, < 30 px) can sit on a zone when the panel opens: a
+; gap with cursor colour in it, zone on both sides, is part of that zone, not a split into two
 BarrageZones(row, W) {
     zones := []
-    l := -1, wl := -1, wr := -1
+    l := -1, wl := -1, wr := -1, lz := -1, gapCur := false
+    push() {
+        if lz - l >= 29 && lz - l <= 319
+            zones.Push({l: l, r: lz, c: wl >= 0 ? (wl + wr) / 2 : (l + lz) / 2, done: false})
+        l := -1, wl := -1, wr := -1
+    }
     loop W + 1 {
         x := A_Index - 1
         c := x < W ? NumGet(row, x * 4, "UInt") : 0
         r := c >> 16 & 255, g := c >> 8 & 255, b := c & 255
         if x < W && b > 200 && g > 170 && r > 110 {
+            if l >= 0 && x - lz > 1 && !gapCur          ; a plain gap: that was a separate zone
+                push()
             if l < 0
                 l := x
+            lz := x, gapCur := false
             if r > 225 && g > 225 && b > 225 {
                 if wl < 0
                     wl := x
                 wr := x
             }
         } else if l >= 0 {
-            if x - l >= 30 && x - l <= 320
-                zones.Push({l: l, r: x - 1, c: wl >= 0 ? (wl + wr) / 2 : (l + x - 1) / 2, done: false})
-            l := -1, wl := -1, wr := -1
+            if x < W && x - lz <= 30 {                  ; maybe the cursor: wait for the zone to go on
+                gapCur := gapCur || r > 170 && g < 170 && b < 110
+                continue
+            }
+            push()
         }
     }
     return zones
