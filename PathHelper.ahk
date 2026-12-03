@@ -2833,7 +2833,7 @@ TormentNav() {
         Log("torment farm: SET OUT")
         return FarmClick(1798, 1049, () => FindSolidIn(C_GOLD, 1690, 1025, 1905, 1075, &x2, &y2))
     }
-    setOut() => Near(808, 760, 0x6EAAFF) && Near(1110, 760, 0x6EAAFF)  ; SET OUT box: blue FIND A PARTY
+    setOut() => Near(445, 442, C_GOLD) && Near(800, 442, 0x6EAAFF) && Near(1160, 442, 0xE2B4FF)  ; SET OUT box: JUST YOU / UP TO 4 / ENDGAME tags
     if setOut() {
         Log("torment farm: CHOOSE A MODE")
         return FarmClick(1318, 760, setOut)
